@@ -18,6 +18,8 @@ const checkingId = ref(null);
 const isEditModalOpen = ref(false);
 const editingKeyword = ref(null);
 const isCheckingAll = ref(false);
+const isUploading = ref(false);
+const fileInput = ref(null);
 
 const fetchKeywords = async () => {
   isLoading.value = true;
@@ -43,14 +45,16 @@ const handleLogout = () => {
 
 const exportToExcel = () => {
   const data = [
-    ['중요도', '키워드', '게시물 제목', 'URL', '순위', '섹션', '마지막 확인'],
+    ['중요도', '키워드', '게시물 제목', 'URL', '이전 섹션', '이전 순위', '현재 섹션', '현재 순위', '마지막 확인'],
     ...keywords.value.map(keyword => [
       keyword.priority,
       keyword.keyword_text,
       keyword.post_title || '',
       keyword.post_url,
-      keyword.ranking || '',
+      keyword.prev_section || '',
+      keyword.prev_ranking || '',
       keyword.section || '',
+      keyword.ranking || '',
       formatKoreanTime(keyword.last_checked_at)
     ])
   ];
@@ -74,6 +78,31 @@ const exportToExcel = () => {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+};
+
+const handleFileUpload = async (event) => {
+  const file = event.target.files[0];
+  if (!file) return;
+  isUploading.value = true;
+  try {
+    const formData = new FormData();
+    formData.append('file', file);
+    const response = await apiClient.post('/keyword/keywords/upload', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' }
+    });
+    alert(response.data.message);
+    fetchKeywords();
+  } catch (error) {
+    console.error("파일 업로드 실패:", error);
+    alert(error.response?.data?.message || '파일 업로드에 실패했습니다.');
+  } finally {
+    isUploading.value = false;
+    if (fileInput.value) fileInput.value.value = '';
+  }
+};
+
+const triggerFileUpload = () => {
+  fileInput.value?.click();
 };
 
 const handleCreateKeyword = async () => {
@@ -178,6 +207,22 @@ const formatStatus = (keyword) => {
   return keyword.ranking_status || '확인 대기';
 };
 
+const formatPrevStatus = (keyword) => {
+  if (keyword.prev_ranking && keyword.prev_ranking > 0 && keyword.prev_section) {
+    return `${keyword.prev_section} (${keyword.prev_ranking}위)`;
+  }
+  if (keyword.prev_ranking_status === '노출X') return '노출X';
+  return null;
+};
+
+const getRankingChange = (keyword) => {
+  if (!keyword.ranking || !keyword.prev_ranking || keyword.ranking <= 0 || keyword.prev_ranking <= 0) return null;
+  const diff = keyword.prev_ranking - keyword.ranking;
+  if (diff > 0) return { direction: 'up', value: diff };
+  if (diff < 0) return { direction: 'down', value: Math.abs(diff) };
+  return { direction: 'same', value: 0 };
+};
+
 const getStatusClass = (keyword) => {
   if (keyword.ranking && keyword.ranking > 0) {
     if (keyword.ranking <= 3) return 'status-excellent';
@@ -207,6 +252,10 @@ const formatKoreanTime = (utcIsoString) => {
     <header class="dashboard-header">
       <h1>대시보드</h1>
       <div class="header-actions">
+        <input type="file" ref="fileInput" accept=".csv,.tsv,.xls,.xlsx" @change="handleFileUpload" style="display:none">
+        <button @click="triggerFileUpload" :disabled="isUploading" class="upload-btn">
+          {{ isUploading ? '업로드 중...' : 'Excel 불러오기' }}
+        </button>
         <button @click="exportToExcel" class="export-btn">Excel 내보내기</button>
         <button @click="handleCheckAllRanks" :disabled="isCheckingAll" class="check-all-btn">
           {{ isCheckingAll ? '전체 순위 확인 중...' : '전체 순위 확인' }}
@@ -221,17 +270,19 @@ const formatKoreanTime = (utcIsoString) => {
     <div v-else>
       <table class="keyword-table">
         <colgroup>
-          <col style="width: 100px;">
-          <col style="width: 40%;">
-          <col style="width: 220px;">
+          <col style="width: 80px;">
+          <col style="width: 35%;">
+          <col style="width: 150px;">
           <col style="width: 180px;">
-          <col style="width: 220px;">
+          <col style="width: 150px;">
+          <col style="width: 200px;">
         </colgroup>
         <thead>
           <tr>
             <th>중요도</th>
             <th>키워드 / URL</th>
-            <th>탭 (순위)</th>
+            <th>이전 순위</th>
+            <th>현재 순위</th>
             <th>마지막 확인</th>
             <th>관리</th>
           </tr>
@@ -245,9 +296,22 @@ const formatKoreanTime = (utcIsoString) => {
               <div class="keyword-url">{{ keyword.post_url }}</div>
             </td>
             <td>
-              <span :class="['status-badge', getStatusClass(keyword)]">
-                {{ formatStatus(keyword) }}
+              <span v-if="formatPrevStatus(keyword)" :class="['status-badge', 'status-prev']">
+                {{ formatPrevStatus(keyword) }}
               </span>
+              <span v-else class="status-badge status-waiting">-</span>
+            </td>
+            <td>
+              <div class="ranking-current">
+                <span :class="['status-badge', getStatusClass(keyword)]">
+                  {{ formatStatus(keyword) }}
+                </span>
+                <span v-if="getRankingChange(keyword)" :class="['rank-change', 'rank-' + getRankingChange(keyword).direction]">
+                  <template v-if="getRankingChange(keyword).direction === 'up'">&#9650; {{ getRankingChange(keyword).value }}</template>
+                  <template v-else-if="getRankingChange(keyword).direction === 'down'">&#9660; {{ getRankingChange(keyword).value }}</template>
+                  <template v-else>-</template>
+                </span>
+              </div>
             </td>
             <td>{{ formatKoreanTime(keyword.last_checked_at) }}</td>
             <td>
@@ -272,7 +336,7 @@ const formatKoreanTime = (utcIsoString) => {
               <input type="text" v-model="newKeyword.post_title" placeholder="게시물 제목" class="title-input">
               <input type="url" v-model="newKeyword.post_url" placeholder="https://..." class="url-input">
             </td>
-            <td colspan="3"></td>
+            <td colspan="4"></td>
             <td>
               <div class="management-buttons">
                 <button @click="handleCreateKeyword" class="add-btn">추가</button>
@@ -597,8 +661,58 @@ h1 {
   color: white; 
 }
 
-.cancel-btn { 
-  background-color: #6c757d; 
-  color: white; 
+.cancel-btn {
+  background-color: #6c757d;
+  color: white;
+}
+
+.upload-btn {
+  border: none;
+  padding: 0.5rem 1rem;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 0.9rem;
+  background-color: #28a745;
+  color: white;
+  white-space: nowrap;
+}
+
+.upload-btn:hover {
+  background-color: #218838;
+}
+
+.upload-btn:disabled {
+  background-color: #6c757d;
+  cursor: not-allowed;
+}
+
+.status-prev {
+  background-color: #e9ecef;
+  color: #6c757d;
+  border: 1px solid #dee2e6;
+}
+
+.ranking-current {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.rank-change {
+  font-size: 0.8rem;
+  font-weight: bold;
+  white-space: nowrap;
+}
+
+.rank-up {
+  color: #28a745;
+}
+
+.rank-down {
+  color: #dc3545;
+}
+
+.rank-same {
+  color: #6c757d;
 }
 </style>
